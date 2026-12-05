@@ -1,15 +1,16 @@
 [workspace]
 members = [
     "alacritree",
-    "alacritty",
     "alacritty_terminal",
-    "alacritty_config",
-    "alacritty_config_derive",
     # Not `crates/*`: release-please's cargo-workspace plugin globs files too,
     # and would take crates/clippy.toml for a crate.
     "crates/alacritree_*",
 ]
-# A bare cargo command from the root leaves the vendored alacritty crates alone.
+# `alacritty/`, `alacritty_config/` and `alacritty_config_derive/` stay in the
+# tree as upstream source to read, outside the workspace, so no build, test or
+# release compiles them.
+exclude = ["alacritty", "alacritty_config", "alacritty_config_derive"]
+# A bare cargo command from the root leaves the vendored alacritty_terminal alone.
 default-members = ["alacritree", "crates/alacritree_*"]
 resolver = "2"
 
