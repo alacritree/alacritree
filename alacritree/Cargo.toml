@@ -11,6 +11,8 @@ default-run = "alacritree"
 
 [package.metadata.dist]
 dist = true
+# Release archives carry the app only. `ui_catalog` stays a dev binary.
+binaries = { "*" = ["alacritree"] }
 
 [dependencies]
 alacritree_checkout_hooks.workspace = true
