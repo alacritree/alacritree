@@ -5437,8 +5437,3 @@ dependencies = [
  "syn 2.0.106",
  "winnow 1.0.2",
 ]
-
-[[patch.unused]]
-name = "x11-clipboard"
-version = "0.9.3"
-source = "git+https://github.com/quininer/x11-clipboard.git?rev=19ab2163cf0bd0db607e827a5214571990307866#19ab2163cf0bd0db607e827a5214571990307866"
