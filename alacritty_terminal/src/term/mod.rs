@@ -79,6 +79,7 @@ bitflags! {
         const REPORT_ALL_KEYS_AS_ESC  = 1 << 21;
         const REPORT_ASSOCIATED_TEXT  = 1 << 22;
         const SIXEL_DISPLAY           = 1 << 23;
+        const LEFT_RIGHT_MARGIN       = 1 << 24;
         const MOUSE_MODE              = Self::MOUSE_REPORT_CLICK.bits() | Self::MOUSE_MOTION.bits() | Self::MOUSE_DRAG.bits();
         const KITTY_KEYBOARD_PROTOCOL = Self::DISAMBIGUATE_ESC_CODES.bits()
                                       | Self::REPORT_EVENT_TYPES.bits()
@@ -302,6 +303,9 @@ pub struct Term<T> {
     /// Range going from top to bottom of the terminal, indexed from the top of the viewport.
     scroll_region: Range<Line>,
 
+    /// Left/right margins (DECSLRM), end exclusive; the full width unless DECLRMM set them.
+    lr_margins: Range<Column>,
+
     /// Modified terminal colors.
     colors: Colors,
 
@@ -427,6 +431,7 @@ impl<T> Term<T> {
         let tabs = TabStops::new(grid.columns());
 
         let scroll_region = Line(0)..Line(grid.screen_lines() as i32);
+        let lr_margins = Column(0)..Column(grid.columns());
 
         // Initialize terminal damage, covering the entire terminal upon launch.
         let damage = TermDamageState::new(num_cols, num_lines);
@@ -434,6 +439,7 @@ impl<T> Term<T> {
         Term {
             inactive_grid,
             scroll_region,
+            lr_margins,
             event_proxy,
             damage,
             config,
@@ -758,6 +764,7 @@ impl<T> Term<T> {
 
         // Reset scrolling region.
         self.scroll_region = Line(0)..Line(self.screen_lines() as i32);
+        self.lr_margins = Column(0)..Column(num_cols);
 
         // Resize damage information.
         self.damage.resize(num_cols, num_lines);
@@ -851,6 +858,59 @@ impl<T> Term<T> {
         self.mark_fully_damaged();
     }
 
+    /// Whether DECLRMM is set and the margins are narrower than the screen.
+    fn margins_active(&self) -> bool {
+        self.mode.contains(TermMode::LEFT_RIGHT_MARGIN)
+            && self.lr_margins != (Column(0)..Column(self.columns()))
+    }
+
+    fn cursor_in_margins(&self) -> bool {
+        self.lr_margins.contains(&self.grid.cursor.point.column)
+    }
+
+    /// Scroll the cells inside the left/right margins of `region` by `lines`.
+    ///
+    /// Scrollback is never touched. `up` moves content toward `region.start`.
+    fn scroll_rect(&mut self, region: Range<Line>, lines: usize, up: bool) {
+        let height = (region.end - region.start).0 as usize;
+        let lines = cmp::min(lines, height);
+        if lines == 0 {
+            return;
+        }
+
+        trace!("Scrolling rect: region={region:?}, lines={lines}, up={up}");
+
+        let start = region.start.0 as usize;
+        let end = region.end.0 as usize;
+        let margins = self.lr_margins.clone();
+        let bg = self.grid.cursor.template.bg;
+
+        let kept = height - lines;
+        for i in 0..kept {
+            // Walk away from the destination edge so sources are read before they are written.
+            let (dst, src) = if up {
+                (start + i, start + i + lines)
+            } else {
+                (end - 1 - i, end - 1 - i - lines)
+            };
+            for column in margins.start.0..margins.end.0 {
+                let cell = self.grid[Line(src as i32)][Column(column)].clone();
+                self.grid[Line(dst as i32)][Column(column)] = cell;
+            }
+        }
+
+        let cleared = if up { end - lines..end } else { start..start + lines };
+        for line in cleared {
+            for column in margins.start.0..margins.end.0 {
+                self.grid[Line(line as i32)][Column(column)] = bg.into();
+            }
+        }
+
+        self.graphics.erase(start..end, margins.start.0..margins.end.0);
+        self.selection = None;
+        self.mark_fully_damaged();
+    }
+
     fn deccolm(&mut self)
     where
         T: EventListener,
@@ -858,6 +918,7 @@ impl<T> Term<T> {
         // Setting 132 column font makes no sense, but run the other side effects.
         // Clear scrolling region.
         self.set_scrolling_region(1, None);
+        self.lr_margins = Column(0)..Column(self.columns());
 
         // Clear grid.
         self.grid.reset_region(..);
@@ -1028,6 +1089,12 @@ impl<T> Term<T> {
         trace!("Wrapping input");
 
         self.grid.cursor_cell().flags.insert(Flags::WRAPLINE);
+        let new_col =
+            if self.margins_active() && self.grid.cursor.point.column >= self.lr_margins.start {
+                self.lr_margins.start
+            } else {
+                Column(0)
+            };
 
         if self.grid.cursor.point.line + 1 >= self.scroll_region.end {
             self.linefeed();
@@ -1036,7 +1103,7 @@ impl<T> Term<T> {
             self.grid.cursor.point.line += 1;
         }
 
-        self.grid.cursor.point.column = Column(0);
+        self.grid.cursor.point.column = new_col;
         self.grid.cursor.input_needs_wrap = false;
         self.damage_cursor();
     }
@@ -1155,7 +1222,11 @@ impl<T: EventListener> Handler for Term<T> {
         }
 
         // If in insert mode, first shift cells to the right.
-        let columns = self.columns();
+        let columns = if self.margins_active() && self.cursor_in_margins() {
+            self.lr_margins.end.0
+        } else {
+            self.columns()
+        };
         if self.mode.contains(TermMode::INSERT) && self.grid.cursor.point.column + width < columns {
             let line = self.grid.cursor.point.line;
             let col = self.grid.cursor.point.column;
@@ -1232,7 +1303,13 @@ impl<T: EventListener> Handler for Term<T> {
 
         self.damage_cursor();
         self.grid.cursor.point.line = cmp::max(cmp::min(line + y_offset, max_y), Line(0));
-        self.grid.cursor.point.column = cmp::min(col, self.last_column());
+        let (x_offset, max_x) =
+            if self.mode.contains(TermMode::ORIGIN | TermMode::LEFT_RIGHT_MARGIN) {
+                (self.lr_margins.start, self.lr_margins.end - 1)
+            } else {
+                (Column(0), self.last_column())
+            };
+        self.grid.cursor.point.column = cmp::min(col + x_offset.0, max_x);
         self.damage_cursor();
         self.grid.cursor.input_needs_wrap = false;
     }
@@ -1251,15 +1328,21 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn insert_blank(&mut self, count: usize) {
+        let margins_active = self.margins_active();
+        if margins_active && !self.cursor_in_margins() {
+            return;
+        }
+        let right = if margins_active { self.lr_margins.end.0 } else { self.columns() };
+
         let cursor = &self.grid.cursor;
         let bg = cursor.template.bg;
 
         // Ensure inserting within terminal bounds
-        let count = cmp::min(count, self.columns() - cursor.point.column.0);
+        let count = cmp::min(count, right - cursor.point.column.0);
 
         let source = cursor.point.column;
         let destination = cursor.point.column.0 + count;
-        let num_cells = self.columns() - destination;
+        let num_cells = right - destination;
 
         let line = cursor.point.line;
         self.damage.damage_line(line.0 as usize, 0, self.columns() - 1);
@@ -1484,7 +1567,14 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn carriage_return(&mut self) {
         trace!("Carriage return");
-        let new_col = 0;
+        let cursor_column = self.grid.cursor.point.column;
+        let new_col = if self.mode.contains(TermMode::LEFT_RIGHT_MARGIN)
+            && cursor_column >= self.lr_margins.start
+        {
+            self.lr_margins.start.0
+        } else {
+            0
+        };
         let line = self.grid.cursor.point.line.0 as usize;
         self.damage.damage_line(line, new_col, self.grid.cursor.point.column.0);
         self.grid.cursor.point.column = Column(new_col);
@@ -1497,7 +1587,9 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Linefeed");
         let next = self.grid.cursor.point.line + 1;
         if next == self.scroll_region.end {
-            self.scroll_up(1);
+            if !self.margins_active() || self.cursor_in_margins() {
+                self.scroll_up(1);
+            }
         } else if next < self.screen_lines() {
             self.damage_cursor();
             self.grid.cursor.point.line += 1;
@@ -1556,6 +1648,11 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn scroll_up(&mut self, lines: usize) {
+        if self.margins_active() {
+            self.scroll_rect(self.scroll_region.clone(), lines, true);
+            return;
+        }
+
         let origin = self.scroll_region.start;
         self.scroll_up_relative(origin, lines);
 
@@ -1566,6 +1663,11 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn scroll_down(&mut self, lines: usize) {
+        if self.margins_active() {
+            self.scroll_rect(self.scroll_region.clone(), lines, false);
+            return;
+        }
+
         let origin = self.scroll_region.start;
         self.scroll_down_relative(origin, lines);
 
@@ -1579,6 +1681,13 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Inserting blank {lines} lines");
 
         let origin = self.grid.cursor.point.line;
+        if self.margins_active() {
+            if self.cursor_in_margins() && self.scroll_region.contains(&origin) {
+                self.scroll_rect(origin..self.scroll_region.end, lines, false);
+            }
+            return;
+        }
+
         if self.scroll_region.contains(&origin) {
             self.scroll_down_relative(origin, lines);
         }
@@ -1590,6 +1699,13 @@ impl<T: EventListener> Handler for Term<T> {
         let lines = cmp::min(self.screen_lines() - origin.0 as usize, lines);
 
         trace!("Deleting {lines} lines");
+
+        if self.margins_active() {
+            if lines > 0 && self.cursor_in_margins() && self.scroll_region.contains(&origin) {
+                self.scroll_rect(origin..self.scroll_region.end, lines, true);
+            }
+            return;
+        }
 
         if lines > 0 && self.scroll_region.contains(&origin) {
             self.scroll_up_relative(origin, lines);
@@ -1620,6 +1736,30 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn delete_chars(&mut self, count: usize) {
+        if self.margins_active() {
+            if !self.cursor_in_margins() {
+                return;
+            }
+
+            let bg = self.grid.cursor.template.bg;
+            let start = self.grid.cursor.point.column.0;
+            let right = self.lr_margins.end.0;
+            let count = cmp::min(count, right - start);
+
+            let line = self.grid.cursor.point.line;
+            self.damage.damage_line(line.0 as usize, 0, self.columns() - 1);
+            let row = &mut self.grid[line][..];
+
+            for offset in start..right - count {
+                row.swap(offset, offset + count);
+            }
+
+            for cell in &mut row[right - count..right] {
+                *cell = bg.into();
+            }
+            return;
+        }
+
         let columns = self.columns();
         let cursor = &self.grid.cursor;
         let bg = cursor.template.bg;
@@ -1939,6 +2079,7 @@ impl<T: EventListener> Handler for Term<T> {
         self.grid.reset();
         self.inactive_grid.reset();
         self.scroll_region = Line(0)..Line(self.screen_lines() as i32);
+        self.lr_margins = Column(0)..Column(self.columns());
         self.tabs = TabStops::new(self.columns());
         self.title_stack = Vec::new();
         self.title = None;
@@ -1961,7 +2102,9 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Reversing index");
         // If cursor is at the top.
         if self.grid.cursor.point.line == self.scroll_region.start {
-            self.scroll_down(1);
+            if !self.margins_active() || self.cursor_in_margins() {
+                self.scroll_down(1);
+            }
         } else {
             self.damage_cursor();
             self.grid.cursor.point.line = cmp::max(self.grid.cursor.point.line - 1, Line(0));
@@ -2093,6 +2236,7 @@ impl<T: EventListener> Handler for Term<T> {
                 self.goto(0, 0);
             },
             NamedPrivateMode::SixelDisplay => self.mode.insert(TermMode::SIXEL_DISPLAY),
+            NamedPrivateMode::LeftRightMargin => self.mode.insert(TermMode::LEFT_RIGHT_MARGIN),
             NamedPrivateMode::ColumnMode => self.deccolm(),
             NamedPrivateMode::BlinkingCursor => {
                 let style = self.cursor_style.get_or_insert(self.config.default_cursor_style);
@@ -2143,6 +2287,10 @@ impl<T: EventListener> Handler for Term<T> {
             NamedPrivateMode::LineWrap => self.mode.remove(TermMode::LINE_WRAP),
             NamedPrivateMode::Origin => self.mode.remove(TermMode::ORIGIN),
             NamedPrivateMode::SixelDisplay => self.mode.remove(TermMode::SIXEL_DISPLAY),
+            NamedPrivateMode::LeftRightMargin => {
+                self.mode.remove(TermMode::LEFT_RIGHT_MARGIN);
+                self.lr_margins = Column(0)..Column(self.columns());
+            },
             NamedPrivateMode::ColumnMode => self.deccolm(),
             NamedPrivateMode::BlinkingCursor => {
                 let style = self.cursor_style.get_or_insert(self.config.default_cursor_style);
@@ -2164,6 +2312,9 @@ impl<T: EventListener> Handler for Term<T> {
                     self.mode.contains(TermMode::SIXEL_DISPLAY).into()
                 },
                 NamedPrivateMode::LineWrap => self.mode.contains(TermMode::LINE_WRAP).into(),
+                NamedPrivateMode::LeftRightMargin => {
+                    self.mode.contains(TermMode::LEFT_RIGHT_MARGIN).into()
+                },
                 NamedPrivateMode::BlinkingCursor => {
                     let style = self.cursor_style.get_or_insert(self.config.default_cursor_style);
                     style.blinking.into()
@@ -2287,6 +2438,28 @@ impl<T: EventListener> Handler for Term<T> {
         let screen_lines = Line(self.screen_lines() as i32);
         self.scroll_region.start = cmp::min(start, screen_lines);
         self.scroll_region.end = cmp::min(end, screen_lines);
+        self.goto(0, 0);
+    }
+
+    #[inline]
+    fn set_left_right_margins(&mut self, left: usize, right: Option<usize>) {
+        if !self.mode.contains(TermMode::LEFT_RIGHT_MARGIN) {
+            self.save_cursor_position();
+            return;
+        }
+
+        let columns = self.columns();
+        let right = cmp::min(right.unwrap_or(columns), columns);
+        let left = cmp::max(left, 1);
+
+        if left >= right {
+            debug!("Invalid left/right margins: ({left};{right})");
+            return;
+        }
+
+        trace!("Setting left/right margins: ({left};{right})");
+
+        self.lr_margins = Column(left - 1)..Column(right);
         self.goto(0, 0);
     }
 
