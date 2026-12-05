@@ -9,11 +9,10 @@ edition.workspace = true
 rust-version.workspace = true
 default-run = "alacritree"
 
-# Marking this crate dist-able opts the vendored alacritty binary *out*: dist
-# only distributes packages with an explicit `dist = true` once any package
-# sets one.
 [package.metadata.dist]
 dist = true
+# Release archives carry the app only. `ui_catalog` stays a dev binary.
+binaries = { "*" = ["alacritree"] }
 
 [dependencies]
 alacritree_checkout_hooks.workspace = true

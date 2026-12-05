@@ -13,13 +13,20 @@ template="$root/alacritree/extra/osx/Alacritree.app"
 app_dir="$root/target/release/osx"
 app="$app_dir/Alacritree.app"
 
-cargo build --manifest-path "$root/Cargo.toml" -p alacritree --release
+# An optional target triple cross-compiles, e.g. x86_64-apple-darwin on arm.
+if [ -n "$1" ]; then
+    cargo build --manifest-path "$root/Cargo.toml" -p alacritree --release --target "$1"
+    binary="$root/target/$1/release/alacritree"
+else
+    cargo build --manifest-path "$root/Cargo.toml" -p alacritree --release
+    binary="$root/target/release/alacritree"
+fi
 
 rm -rf "$app"
 mkdir -p "$app_dir"
 cp -R "$template" "$app_dir/"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$root/target/release/alacritree" "$app/Contents/MacOS/"
+cp "$binary" "$app/Contents/MacOS/"
 
 # The icon is built from the PNGs the Linux desktop entry installs, so every
 # platform shows the same one.  Retina slots take the next size up; the

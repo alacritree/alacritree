@@ -1,15 +1,16 @@
 [workspace]
 members = [
     "alacritree",
-    "alacritty",
     "alacritty_terminal",
-    "alacritty_config",
-    "alacritty_config_derive",
     # Not `crates/*`: release-please's cargo-workspace plugin globs files too,
     # and would take crates/clippy.toml for a crate.
     "crates/alacritree_*",
 ]
-# A bare cargo command from the root leaves the vendored alacritty crates alone.
+# `alacritty/`, `alacritty_config/` and `alacritty_config_derive/` stay in the
+# tree as upstream source to read, outside the workspace, so no build, test or
+# release compiles them.
+exclude = ["alacritty", "alacritty_config", "alacritty_config_derive"]
+# A bare cargo command from the root leaves the vendored alacritty_terminal alone.
 default-members = ["alacritree", "crates/alacritree_*"]
 resolver = "2"
 
@@ -54,9 +55,7 @@ thiserror = "2"
 toml = "0.9.11"
 toml_edit = "0.24.0"
 
-# TODO: Validation of fix for #6978. Remove before next release and use released `x11-clipboard`.
 [patch.crates-io]
-x11-clipboard = { git = "https://github.com/quininer/x11-clipboard.git", rev = "19ab2163cf0bd0db607e827a5214571990307866" }
 # Vendored egui-winit with a one-liner so Ctrl+V falls through to a Key event
 # when the clipboard isn't text (e.g. holds an image), matching alacritty's
 # raw 0x16 forwarding and letting TUIs like Claude Code do their own wl-paste.
