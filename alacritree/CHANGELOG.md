@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.17.0](https://github.com/alacritree/alacritree/compare/v0.16.0...v0.17.0) (2026-12-05)
+
+
+### Features
+
+* **herdr-core:** share sessions with herdr-app ([#492](https://github.com/alacritree/alacritree/issues/492)) ([904baf7](https://github.com/alacritree/alacritree/commit/904baf70085d72758676deffa3600e4f4b5ddf2d))
+* **hooks:** support Antigravity's agy CLI ([#501](https://github.com/alacritree/alacritree/issues/501)) ([caa9223](https://github.com/alacritree/alacritree/commit/caa92235ae99d3f302e13d5a078223a939363718))
+* **wsl:** ignore distros listed in config ([#495](https://github.com/alacritree/alacritree/issues/495)) ([227e19d](https://github.com/alacritree/alacritree/commit/227e19d732cf90790f488f8596187b4bc761ec06))
+
+
+### Bug Fixes
+
+* **git:** list linked worktrees in name order ([#502](https://github.com/alacritree/alacritree/issues/502)) ([da40209](https://github.com/alacritree/alacritree/commit/da402090e218a455824411af30e936c1661de10d))
+* **herdr-core:** adopt after WSL worktree discovery ([#497](https://github.com/alacritree/alacritree/issues/497)) ([263786f](https://github.com/alacritree/alacritree/commit/263786f1157d8d1edd48295008bc119075a53e14))
+* **herdr-core:** keep a herdr-app terminal where it started [1] ([#488](https://github.com/alacritree/alacritree/issues/488)) ([b67bf90](https://github.com/alacritree/alacritree/commit/b67bf90a05080a7b061d96836e4b1ebf794626e5))
+* **herdr-core:** keep a session's id across restarts ([#494](https://github.com/alacritree/alacritree/issues/494)) ([3c1e306](https://github.com/alacritree/alacritree/commit/3c1e306a8ac81a4d35e275a4c9b4cf029b2e532d))
+* **herdr-core:** list foreign terminals of every side ([#498](https://github.com/alacritree/alacritree/issues/498)) ([068d20a](https://github.com/alacritree/alacritree/commit/068d20a34d009132a6ad364809e36c2d942258cf))
+* **release:** build without the vendored alacritty, macOS on arm only ([#507](https://github.com/alacritree/alacritree/issues/507)) ([32e07b2](https://github.com/alacritree/alacritree/commit/32e07b2d78e7d0a59246da69ba4328d627716cf5))
+* **sidebar:** spell a WSL cwd the distro way ([988ae32](https://github.com/alacritree/alacritree/commit/988ae327083c35f20323c77cdb4214731e417e00))
+* **vt:** support left/right margins (DECLRMM) ([#505](https://github.com/alacritree/alacritree/issues/505)) ([4dcb202](https://github.com/alacritree/alacritree/commit/4dcb20213a8428389fe57d5225f6ad67f9c9312d))
+
 ## [0.16.0](https://github.com/alacritree/alacritree/compare/v0.15.0...v0.16.0) (2026-11-08)
 
 
