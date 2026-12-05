@@ -918,6 +918,7 @@ impl<T> Term<T> {
         // Setting 132 column font makes no sense, but run the other side effects.
         // Clear scrolling region.
         self.set_scrolling_region(1, None);
+        self.mode.remove(TermMode::LEFT_RIGHT_MARGIN);
         self.lr_margins = Column(0)..Column(self.columns());
 
         // Clear grid.

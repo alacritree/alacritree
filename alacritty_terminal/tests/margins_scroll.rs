@@ -164,3 +164,10 @@ fn decrqm_reports_mode_69() {
     feed(&mut term, b"\x1b[?69h\x1b[?69$p");
     assert_eq!(*recorder.writes.lock().unwrap(), vec!["\x1b[?69;1$y".to_string()]);
 }
+
+#[test]
+fn deccolm_turns_mode_69_off() {
+    let (mut term, recorder) = term();
+    feed(&mut term, b"\x1b[?69h\x1b[?3h\x1b[?69$p");
+    assert_eq!(*recorder.writes.lock().unwrap(), vec!["\x1b[?69;2$y".to_string()]);
+}
