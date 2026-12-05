@@ -3,7 +3,7 @@
 Run from the workspace root:
 
 ```sh
-cargo run --bin ui_catalog
+cargo run --example ui_catalog
 ```
 
 Search the page list, resize the preview canvas, and change the font size to
