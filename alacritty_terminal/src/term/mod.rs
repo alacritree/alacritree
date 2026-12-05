@@ -814,6 +814,11 @@ impl<T> Term<T> {
         lines = cmp::min(lines, (self.scroll_region.end - self.scroll_region.start).0 as usize);
         lines = cmp::min(lines, (self.scroll_region.end - origin).0 as usize);
 
+        if self.margins_active() {
+            self.scroll_rect(origin..self.scroll_region.end, lines, false);
+            return;
+        }
+
         let region = origin..self.scroll_region.end;
 
         // Scroll selection.
@@ -841,6 +846,11 @@ impl<T> Term<T> {
 
         lines = cmp::min(lines, (self.scroll_region.end - self.scroll_region.start).0 as usize);
 
+        if self.margins_active() {
+            self.scroll_rect(origin..self.scroll_region.end, lines, true);
+            return;
+        }
+
         let region = origin..self.scroll_region.end;
 
         // Scroll selection.
@@ -862,6 +872,18 @@ impl<T> Term<T> {
     fn margins_active(&self) -> bool {
         self.mode.contains(TermMode::LEFT_RIGHT_MARGIN)
             && self.lr_margins != (Column(0)..Column(self.columns()))
+    }
+
+    /// Column a wrap or carriage return lands on: the left margin when the
+    /// cursor is at or right of it, else the screen edge.
+    fn wrap_column(&self) -> Column {
+        if self.mode.contains(TermMode::LEFT_RIGHT_MARGIN)
+            && self.grid.cursor.point.column >= self.lr_margins.start
+        {
+            self.lr_margins.start
+        } else {
+            Column(0)
+        }
     }
 
     fn cursor_in_margins(&self) -> bool {
@@ -1090,12 +1112,7 @@ impl<T> Term<T> {
         trace!("Wrapping input");
 
         self.grid.cursor_cell().flags.insert(Flags::WRAPLINE);
-        let new_col =
-            if self.margins_active() && self.grid.cursor.point.column >= self.lr_margins.start {
-                self.lr_margins.start
-            } else {
-                Column(0)
-            };
+        let new_col = self.wrap_column();
 
         if self.grid.cursor.point.line + 1 >= self.scroll_region.end {
             self.linefeed();
@@ -1568,17 +1585,10 @@ impl<T: EventListener> Handler for Term<T> {
     #[inline]
     fn carriage_return(&mut self) {
         trace!("Carriage return");
-        let cursor_column = self.grid.cursor.point.column;
-        let new_col = if self.mode.contains(TermMode::LEFT_RIGHT_MARGIN)
-            && cursor_column >= self.lr_margins.start
-        {
-            self.lr_margins.start.0
-        } else {
-            0
-        };
+        let new_col = self.wrap_column();
         let line = self.grid.cursor.point.line.0 as usize;
-        self.damage.damage_line(line, new_col, self.grid.cursor.point.column.0);
-        self.grid.cursor.point.column = Column(new_col);
+        self.damage.damage_line(line, new_col.0, self.grid.cursor.point.column.0);
+        self.grid.cursor.point.column = new_col;
         self.grid.cursor.input_needs_wrap = false;
     }
 
@@ -1649,13 +1659,12 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn scroll_up(&mut self, lines: usize) {
-        if self.margins_active() {
-            self.scroll_rect(self.scroll_region.clone(), lines, true);
-            return;
-        }
-
         let origin = self.scroll_region.start;
         self.scroll_up_relative(origin, lines);
+
+        if self.margins_active() {
+            return;
+        }
 
         let Range { start, end } = self.scroll_region;
         let lines = cmp::min(lines, (end - start).0 as usize);
@@ -1664,13 +1673,12 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn scroll_down(&mut self, lines: usize) {
-        if self.margins_active() {
-            self.scroll_rect(self.scroll_region.clone(), lines, false);
-            return;
-        }
-
         let origin = self.scroll_region.start;
         self.scroll_down_relative(origin, lines);
+
+        if self.margins_active() {
+            return;
+        }
 
         let Range { start, end } = self.scroll_region;
         let lines = cmp::min(lines, (end - start).0 as usize);
@@ -1682,10 +1690,7 @@ impl<T: EventListener> Handler for Term<T> {
         trace!("Inserting blank {lines} lines");
 
         let origin = self.grid.cursor.point.line;
-        if self.margins_active() {
-            if self.cursor_in_margins() && self.scroll_region.contains(&origin) {
-                self.scroll_rect(origin..self.scroll_region.end, lines, false);
-            }
+        if self.margins_active() && !self.cursor_in_margins() {
             return;
         }
 
@@ -1701,10 +1706,7 @@ impl<T: EventListener> Handler for Term<T> {
 
         trace!("Deleting {lines} lines");
 
-        if self.margins_active() {
-            if lines > 0 && self.cursor_in_margins() && self.scroll_region.contains(&origin) {
-                self.scroll_rect(origin..self.scroll_region.end, lines, true);
-            }
+        if self.margins_active() && !self.cursor_in_margins() {
             return;
         }
 
@@ -2620,6 +2622,7 @@ impl<T: EventListener> Term<T> {
     fn move_past_image(&mut self, movement: CursorMove) {
         let column = self.grid.cursor.point.column.0 as u64 + u64::from(movement.columns);
         let wraps = column >= self.columns() as u64;
+        let wrap_column = self.wrap_column();
         let rows = u64::from(movement.rows) + u64::from(wraps);
 
         // The row count is the client's. Past the bottom margin every
@@ -2635,7 +2638,7 @@ impl<T: EventListener> Term<T> {
         }
 
         self.damage_cursor();
-        self.grid.cursor.point.column = Column(if wraps { 0 } else { column as usize });
+        self.grid.cursor.point.column = if wraps { wrap_column } else { Column(column as usize) };
         self.grid.cursor.input_needs_wrap = false;
         self.damage_cursor();
     }
@@ -3708,5 +3711,17 @@ mod tests {
         assert_eq!(version_number("0.1.2-dev"), 1_02);
         assert_eq!(version_number("1.2.3-dev"), 1_02_03);
         assert_eq!(version_number("999.99.99"), 9_99_99_99);
+    }
+
+    #[test]
+    fn image_wrap_returns_to_left_margin() {
+        let mut term = Term::new(Config::default(), &TermSize::new(20, 6), VoidListener);
+        ansi::Processor::<ansi::StdSyncHandler>::new()
+            .advance(&mut term, b"\x1b[?69h\x1b[5;15s\x1b[1;10H");
+
+        term.move_past_image(CursorMove { columns: 20, rows: 0 });
+
+        assert_eq!(term.grid.cursor.point.column, Column(4));
+        assert_eq!(term.grid.cursor.point.line, Line(1));
     }
 }
