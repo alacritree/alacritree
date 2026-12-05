@@ -698,6 +698,14 @@ pub trait Handler {
     /// DECSTBM - Set the terminal scrolling region.
     fn set_scrolling_region(&mut self, _top: usize, _bottom: Option<usize>) {}
 
+    /// DECSLRM - Set the left and right margins, 1-based and inclusive.
+    ///
+    /// `CSI s` is also SCOSC, so a handler that has no left/right margin
+    /// mode saves the cursor.
+    fn set_left_right_margins(&mut self, _left: usize, _right: Option<usize>) {
+        self.save_cursor_position();
+    }
+
     /// DECKPAM - Set keypad to applications mode (ESCape instead of digits).
     fn set_keypad_application_mode(&mut self) {}
 
@@ -971,6 +979,7 @@ impl PrivateMode {
             7 => Self::Named(NamedPrivateMode::LineWrap),
             12 => Self::Named(NamedPrivateMode::BlinkingCursor),
             25 => Self::Named(NamedPrivateMode::ShowCursor),
+            69 => Self::Named(NamedPrivateMode::LeftRightMargin),
             80 => Self::Named(NamedPrivateMode::SixelDisplay),
             1000 => Self::Named(NamedPrivateMode::ReportMouseClicks),
             1002 => Self::Named(NamedPrivateMode::ReportCellMouseMotion),
@@ -1022,6 +1031,9 @@ pub enum NamedPrivateMode {
     LineWrap = 7,
     BlinkingCursor = 12,
     ShowCursor = 25,
+    /// Left/right margin mode (DECLRMM): while set, `CSI Pl ; Pr s` sets
+    /// the left and right margins instead of saving the cursor.
+    LeftRightMargin = 69,
     /// Sixel display mode (DECSDM): images go at the top left of the
     /// screen and leave the cursor where it was.
     SixelDisplay = 80,
@@ -1843,7 +1855,13 @@ where
                 let values: Vec<u16> = values.collect();
                 handler.graphics_attribute(item, action, &values);
             },
-            ('s', []) => handler.save_cursor_position(),
+            ('s', []) => {
+                let left = next_param_or(1) as usize;
+                let right =
+                    params_iter.next().map(|param| param[0] as usize).filter(|&param| param != 0);
+
+                handler.set_left_right_margins(left, right);
+            },
             ('T', []) => handler.scroll_down(next_param_or(1) as usize),
             ('t', []) => match next_param_or(1) as usize {
                 14 => handler.text_area_size_pixels(),
@@ -2633,6 +2651,72 @@ mod tests {
         parser.advance(&mut handler, b"\x1b[?2026l");
         assert_eq!(parser.state.sync_state.timeout.is_sync, 0);
         assert_eq!(handler.attr.take(), Some(Attr::Underline));
+    }
+
+    #[derive(Default)]
+    struct MarginRecorder {
+        margins: Vec<(usize, Option<usize>)>,
+        saves: usize,
+        private_modes: Vec<PrivateMode>,
+    }
+
+    impl Handler for MarginRecorder {
+        fn set_left_right_margins(&mut self, left: usize, right: Option<usize>) {
+            self.margins.push((left, right));
+        }
+
+        fn save_cursor_position(&mut self) {
+            self.saves += 1;
+        }
+
+        fn set_private_mode(&mut self, mode: PrivateMode) {
+            self.private_modes.push(mode);
+        }
+    }
+
+    struct SaveOnly {
+        saves: usize,
+    }
+
+    impl Handler for SaveOnly {
+        fn save_cursor_position(&mut self) {
+            self.saves += 1;
+        }
+    }
+
+    #[test]
+    fn decslrm_passes_both_margins() {
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = MarginRecorder::default();
+        parser.advance(&mut handler, b"\x1b[1;100s");
+        assert_eq!(handler.margins, vec![(1, Some(100))]);
+        assert_eq!(handler.saves, 0);
+    }
+
+    #[test]
+    fn bare_csi_s_passes_default_margins() {
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = MarginRecorder::default();
+        parser.advance(&mut handler, b"\x1b[s");
+        assert_eq!(handler.margins, vec![(1, None)]);
+    }
+
+    #[test]
+    fn csi_s_saves_cursor_by_default() {
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = SaveOnly { saves: 0 };
+        parser.advance(&mut handler, b"\x1b[s\x1b[1;10s");
+        assert_eq!(handler.saves, 2);
+    }
+
+    #[test]
+    fn mode_69_is_left_right_margin() {
+        let mut parser = Processor::<TestSyncHandler>::new();
+        let mut handler = MarginRecorder::default();
+        parser.advance(&mut handler, b"\x1b[?69h");
+        assert_eq!(handler.private_modes, vec![PrivateMode::Named(
+            NamedPrivateMode::LeftRightMargin
+        )]);
     }
 
     #[test]
