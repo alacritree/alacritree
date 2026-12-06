@@ -356,16 +356,55 @@ fn cli_distros(_blocking: &jobs::Blocking) -> Vec<WslDistro> {
     }
 }
 
-/// The distros whose VM is up right now, or `None` when `wsl.exe` could not
-/// be asked. Unlike [`distros`], which reads the registry and describes what
-/// is *installed*, this spawns `wsl.exe`, so it takes a [`jobs::Blocking`] and
-/// the answer is deliberately not cached, since a distro starts and stops
-/// while alacritree runs. A listing that failed and a listing that came back
-/// empty are different answers. One says nothing, and the other says nothing
-/// is running, so callers that act on emptiness need them apart.
+/// How long one running-distro listing answers every caller. Each listing
+/// spawns `wsl.exe`, and with it a `conhost.exe` whose creation holds the
+/// Windows USER lock that every window message waits on.
+#[cfg(any(windows, test))]
+const RUNNING_LISTING_TTL: Duration = Duration::from_secs(10);
+
+/// The last running-distro listing and when it was taken.
+#[cfg(any(windows, test))]
+struct RunningListing {
+    last: std::sync::Mutex<Option<(Instant, Option<Vec<String>>)>>,
+}
+
+#[cfg(any(windows, test))]
+impl RunningListing {
+    const fn new() -> Self {
+        Self { last: std::sync::Mutex::new(None) }
+    }
+
+    /// The listing taken within [`RUNNING_LISTING_TTL`] of `now`, or a fresh
+    /// one from `list`. The lock is held across `list`, so callers that
+    /// arrive while it runs share its answer instead of spawning their own.
+    fn get(&self, now: Instant, list: impl FnOnce() -> Option<Vec<String>>) -> Option<Vec<String>> {
+        let mut last = self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, answer)) = &*last
+            && now.saturating_duration_since(*at) < RUNNING_LISTING_TTL
+        {
+            return answer.clone();
+        }
+        let answer = list();
+        *last = Some((now, answer.clone()));
+        answer
+    }
+}
+
+/// The distros whose VM is up, or `None` when `wsl.exe` could not be asked.
+/// Unlike [`distros`], which reads the registry and describes what is
+/// *installed*, this spawns `wsl.exe`, so it takes a [`jobs::Blocking`]. One
+/// listing answers every caller for [`RUNNING_LISTING_TTL`]. A listing that
+/// failed and one that came back empty are different answers, so callers
+/// that act on emptiness need them apart.
+#[cfg(windows)]
+pub fn running_distros(_blocking: &jobs::Blocking) -> Option<Vec<String>> {
+    static LISTING: RunningListing = RunningListing::new();
+    LISTING.get(Instant::now(), list_running_distros)
+}
+
 #[cfg(windows)]
 #[allow(clippy::disallowed_methods)] // Running wsl.exe is this function's job.
-pub fn running_distros(_blocking: &jobs::Blocking) -> Option<Vec<String>> {
+fn list_running_distros() -> Option<Vec<String>> {
     let output = command_bare()
         .args(["-l", "-q", "--running"])
         .stdin(Stdio::null())
@@ -1161,6 +1200,38 @@ mod tests {
         let registered = vec![WslDistro { name: "kali-linux".to_string(), is_default: true }];
         let out = b"There are no running distributions.\r\n";
         assert!(running_names(out, &registered).is_empty());
+    }
+
+    #[test]
+    fn one_listing_answers_every_caller_until_it_goes_stale() {
+        let cache = RunningListing::new();
+        let start = Instant::now();
+        let mut spawns = 0;
+        let mut list = |answer: &[&str]| {
+            spawns += 1;
+            Some(answer.iter().map(|name| name.to_string()).collect())
+        };
+
+        let first = cache.get(start, || list(&["kali-linux"]));
+        let shared = cache.get(start + RUNNING_LISTING_TTL / 2, || list(&["Ubuntu"]));
+        assert_eq!(first, Some(vec!["kali-linux".to_string()]));
+        assert_eq!(shared, first);
+
+        let fresh = cache.get(start + RUNNING_LISTING_TTL, || list(&["Ubuntu"]));
+        assert_eq!(fresh, Some(vec!["Ubuntu".to_string()]));
+        assert_eq!(spawns, 2);
+    }
+
+    /// A failed listing says nothing about what runs, so it must reach every
+    /// caller as a failure rather than as an empty list.
+    #[test]
+    fn a_shared_failure_stays_apart_from_nothing_running() {
+        let cache = RunningListing::new();
+        let start = Instant::now();
+
+        assert_eq!(cache.get(start, || None), None);
+        assert_eq!(cache.get(start, || Some(Vec::new())), None);
+        assert_eq!(cache.get(start + RUNNING_LISTING_TTL, || Some(Vec::new())), Some(Vec::new()));
     }
 
     #[test]
