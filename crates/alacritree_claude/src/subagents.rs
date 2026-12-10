@@ -11,16 +11,17 @@
 //! A sub-agent runs until it hands its report back (`toolEndsTurn`) or the
 //! user interrupts it, and dies with its process. After a plain reply it
 //! still runs while background work it started has not reported back in a
-//! `<task-notification>`. Each transcript is folded line by line, and a scan
-//! reads only what was appended since the last.
+//! `<task-notification>`. Claude Code marks an ended agent `finished` in its
+//! meta file, so a scan folds only the transcripts of unmarked agents, line
+//! by line, and reads only what was appended since the last.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 use alacritree_subagents::follow::Follow;
-use alacritree_subagents::{Home, Host, Scan, Subagent, SubagentError, SubagentSource};
+use alacritree_subagents::{Home, Host, Scan, Side, Subagent, SubagentError, SubagentSource};
 use serde::Deserialize;
 
 /// What Claude Code writes as a user turn when the user stops an agent,
@@ -71,12 +72,16 @@ struct RawRegistration {
 }
 
 /// What an agent's meta file says about it.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Meta {
     agent_type: Option<String>,
     description: Option<String>,
     workflow_phase: Option<String>,
+    /// The sub-agent that started it, absent for one the conversation started.
+    parent_agent_id: Option<String>,
+    /// Set once the agent has ended, whatever its transcript last says.
+    finished: bool,
 }
 
 impl Meta {
@@ -94,7 +99,7 @@ impl Meta {
             None => self.agent_type.clone(),
         };
         let name = self.description.or(self.agent_type).unwrap_or_else(|| id.clone());
-        Subagent { id, name, detail }
+        Subagent { id, name, detail, parent: self.parent_agent_id }
     }
 }
 
@@ -106,13 +111,35 @@ pub struct ClaudeSubagents {
     /// Each session's folder under `projects/`, once found, by the config
     /// directory and session id it was found for.
     folders: HashMap<(PathBuf, String), PathBuf>,
+    metas: HashMap<PathBuf, KnownMeta>,
     progress: Follow<Progress>,
+    /// The Claude Code process each launcher pid runs, once found.
+    launched: HashMap<u32, u32>,
+    parent_of: fn(u32) -> Option<u32>,
+}
+
+/// A meta file as last read. Claude Code rewrites it while the agent runs,
+/// so it is read again only when its mtime moves.
+#[derive(Debug)]
+struct KnownMeta {
+    stamp: Option<SystemTime>,
+    meta: Meta,
+    /// The mtime it had when first seen, close to when the agent started.
+    started: Option<SystemTime>,
+    asked: bool,
 }
 
 impl ClaudeSubagents {
     /// Reads the Claude Code files in `home`, usually [`home()`].
     pub fn at(home: Home) -> Self {
-        Self { home, folders: HashMap::new(), progress: Follow::default() }
+        Self {
+            home,
+            folders: HashMap::new(),
+            metas: HashMap::new(),
+            progress: Follow::default(),
+            launched: HashMap::new(),
+            parent_of: native_parent,
+        }
     }
 }
 
@@ -126,7 +153,7 @@ impl SubagentSource for ClaudeSubagents {
         for (host, running) in hosts.iter().zip(&mut scan.running) {
             let Some(pid) = host.foreground.pid else { continue };
             let Some(dir) = self.home.on(&host.foreground.side) else { continue };
-            let Some(session) = registration(&dir, pid) else { continue };
+            let Some(session) = self.registration_for(&dir, host, pid) else { continue };
             reached.insert((dir.clone(), session.session_id.clone()));
             match self.running(&dir, &session) {
                 Ok(agents) => running.extend(agents),
@@ -134,12 +161,37 @@ impl SubagentSource for ClaudeSubagents {
             }
         }
         self.progress.sweep();
+        self.metas.retain(|_, known| std::mem::take(&mut known.asked));
         self.folders.retain(|key, _| reached.contains(key));
+        let pids: HashSet<u32> = hosts.iter().filter_map(|host| host.foreground.pid).collect();
+        self.launched.retain(|launcher, _| pids.contains(launcher));
         scan
     }
 }
 
 impl ClaudeSubagents {
+    /// How the Claude Code process behind foreground `pid` registered itself:
+    /// `pid` itself, or for a native Claude Code session whose launcher
+    /// cannot `exec`, as on Windows, the launcher's child.
+    fn registration_for(&mut self, dir: &Path, host: &Host, pid: u32) -> Option<Registration> {
+        if let Some(session) = registration(dir, pid) {
+            return Some(session);
+        }
+        if host.foreground.side != Side::Native || host.agent != Some("claude") {
+            return None;
+        }
+        if let Some(session) = self.launched.get(&pid).and_then(|&child| registration(dir, child)) {
+            return Some(session);
+        }
+        let child = list(&dir.join("sessions"))
+            .ok()??
+            .iter()
+            .filter_map(|path| path.file_stem()?.to_str()?.parse::<u32>().ok())
+            .find(|&child| (self.parent_of)(child) == Some(pid))?;
+        self.launched.insert(pid, child);
+        registration(dir, child)
+    }
+
     /// `session`'s running sub-agents, oldest first.
     fn running(
         &mut self,
@@ -197,8 +249,31 @@ impl ClaudeSubagents {
         Some(folder)
     }
 
-    /// The running agents in `dir`, passing over any transcript last written
-    /// before `since`.
+    /// What the meta file at `path` says, and when the agent started.
+    fn meta(&mut self, path: &Path) -> (Meta, Option<SystemTime>) {
+        let stamp = fs::metadata(path).and_then(|stat| stat.modified()).ok();
+        let known = match self.metas.entry(path.to_path_buf()) {
+            hash_map::Entry::Occupied(entry) if entry.get().stamp == stamp => entry.into_mut(),
+            hash_map::Entry::Occupied(entry) => {
+                let known = entry.into_mut();
+                known.meta = read_meta(path);
+                known.stamp = stamp;
+                known
+            },
+            hash_map::Entry::Vacant(entry) => entry.insert(KnownMeta {
+                stamp,
+                meta: read_meta(path),
+                started: stamp,
+                asked: false,
+            }),
+        };
+        known.asked = true;
+        (known.meta.clone(), known.started)
+    }
+
+    /// The running agents in `dir`. A transcript is folded only for an agent
+    /// its meta file does not mark finished and that was written since
+    /// `since`, so a finished agent's transcript is never read.
     fn collect(
         &mut self,
         dir: &Path,
@@ -214,6 +289,10 @@ impl ClaudeSubagents {
             else {
                 continue;
             };
+            let (meta, started) = self.meta(&dir.join(format!("agent-{id}.meta.json")));
+            if meta.finished {
+                continue;
+            }
             let written = fs::metadata(&path).and_then(|stat| stat.modified()).ok();
             if since.is_some_and(|since| written.is_some_and(|written| written < since)) {
                 continue;
@@ -222,7 +301,6 @@ impl ClaudeSubagents {
             if !running {
                 continue;
             }
-            let (meta, started) = read_meta(&dir.join(format!("agent-{id}.meta.json")));
             found.push((started, meta.subagent(id.to_owned(), workflow)));
         }
         Ok(())
@@ -255,14 +333,26 @@ fn list(dir: &Path) -> Result<Option<Vec<PathBuf>>, SubagentError> {
     }
 }
 
-/// An agent's meta file and when it was written, which is when the agent
-/// started: Claude Code writes it once, at spawn.
-fn read_meta(path: &Path) -> (Meta, Option<SystemTime>) {
-    let Ok(text) = fs::read_to_string(path) else {
-        return (Meta::default(), None);
-    };
-    let started = fs::metadata(path).and_then(|stat| stat.modified()).ok();
-    (serde_json::from_str(&text).unwrap_or_default(), started)
+/// The parent of native process `pid`, or `None` once it has exited.
+fn native_parent(pid: u32) -> Option<u32> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let pid = Pid::from_u32(pid);
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        false,
+        ProcessRefreshKind::nothing(),
+    );
+    Some(system.process(pid)?.parent()?.as_u32())
+}
+
+/// An agent's meta file, or the default for one that is missing or does not
+/// parse.
+fn read_meta(path: &Path) -> Meta {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }
 
 /// How far a sub-agent has got, folded from its transcript.
@@ -272,6 +362,9 @@ struct Progress {
     /// Background work it started that has not reported back, by the id the
     /// report will name.
     pending: HashSet<String>,
+    /// Background work already reported. A command that outlives its call's
+    /// timeout has its launch recorded after its report.
+    reported: HashSet<String>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -317,7 +410,9 @@ impl Progress {
                     self.settle(text);
                 }
                 if let Some(id) = entry.tool_use_result.and_then(Launched::id) {
-                    self.pending.insert(id);
+                    if !self.reported.contains(&id) {
+                        self.pending.insert(id);
+                    }
                 }
                 let interrupted = message.texts().any(|text| text.starts_with(INTERRUPTED));
                 self.turn = if entry.tool_ends_turn == Some(true) || interrupted {
@@ -343,6 +438,7 @@ impl Progress {
     fn settle(&mut self, text: &str) {
         for id in notified_tasks(text) {
             self.pending.remove(id);
+            self.reported.insert(id.to_owned());
         }
     }
 }
@@ -749,12 +845,43 @@ mod tests {
             &format!("{dir}/subagents/agent-a2.jsonl"),
             &format!("{PROMPT}\n{}\n", assistant(Some("end_turn"), TEXT)),
         );
+        home.write(
+            &format!("{dir}/subagents/agent-a3.meta.json"),
+            r#"{"agentType":"haiku-worker","description":"Read the unit file","parentAgentId":"a1","spawnDepth":2}"#,
+        );
+        home.write(&format!("{dir}/subagents/agent-a3.jsonl"), &format!("{PROMPT}\n"));
         let running = home.scan(&mut home.source(), &[42]);
-        assert_eq!(running, vec![vec![Subagent {
-            id: "a1".into(),
-            name: "Map the service install".into(),
-            detail: Some("Explore".into()),
-        }]]);
+        assert_eq!(running, vec![vec![
+            Subagent {
+                id: "a1".into(),
+                name: "Map the service install".into(),
+                detail: Some("Explore".into()),
+                parent: None,
+            },
+            Subagent {
+                id: "a3".into(),
+                name: "Read the unit file".into(),
+                detail: Some("haiku-worker".into()),
+                parent: Some("a1".into()),
+            },
+        ]]);
+    }
+
+    /// A launcher that cannot `exec`, as on Windows, runs Claude Code as its
+    /// child, so the session's foreground pid is the launcher's. Claude Code
+    /// run directly is found under its own pid as before.
+    #[test]
+    fn a_wrapped_claude_is_found_through_its_launcher_and_a_direct_one_as_itself() {
+        let home = Dir::new();
+        let dir = home.conversation();
+        home.write(&format!("{dir}/subagents/agent-a1.jsonl"), &format!("{PROMPT}\n"));
+        let mut source = home.source();
+        source.parent_of = |pid| (pid == 42).then_some(7);
+        let wrapped = host_on(Side::Native, 7);
+        let direct = host_on(Side::Native, 42);
+        let codex = Host { agent: Some("codex"), ..host_on(Side::Native, 7) };
+        let scan = source.scan(&[wrapped, direct, codex]);
+        assert_eq!(names(&scan.running), [vec!["a1"], vec!["a1"], vec![]]);
     }
 
     #[test]
@@ -846,6 +973,56 @@ mod tests {
         home.write(&format!("{dir}/subagents/agent-a1.jsonl"), &(mid_turn.join("\n") + "\n"));
         home.write(&format!("{dir}/subagents/agent-a2.jsonl"), &(after_parking.join("\n") + "\n"));
         assert_eq!(names(&home.scan(&mut home.source(), &[42])), [Vec::<&str>::new()]);
+    }
+
+    /// Claude Code can record a background command's launch after the report
+    /// that it finished, when the command outlived its call's timeout. A
+    /// report settles the task whichever line comes first.
+    #[test]
+    fn a_report_written_before_its_launch_still_settles_the_task() {
+        let home = Dir::new();
+        let dir = home.conversation();
+        let lines = [
+            PROMPT.to_owned(),
+            assistant(Some("tool_use"), TOOL_USE),
+            queued_notification("b1"),
+            launched_in_background("b1"),
+            assistant(Some("end_turn"), TEXT),
+        ];
+        home.write(&format!("{dir}/subagents/agent-a1.jsonl"), &(lines.join("\n") + "\n"));
+        assert_eq!(names(&home.scan(&mut home.source(), &[42])), [Vec::<&str>::new()]);
+    }
+
+    #[test]
+    fn an_agent_its_meta_marks_finished_is_not_listed() {
+        let home = Dir::new();
+        let dir = home.conversation();
+        home.write(&format!("{dir}/subagents/agent-a1.jsonl"), &format!("{PROMPT}\n"));
+        home.write(&format!("{dir}/subagents/agent-a1.meta.json"), r#"{"finished":true}"#);
+        home.write(&format!("{dir}/subagents/agent-a2.jsonl"), &format!("{PROMPT}\n"));
+        home.write(&format!("{dir}/subagents/agent-a2.meta.json"), r#"{"finished":false}"#);
+        assert_eq!(names(&home.scan(&mut home.source(), &[42])), [["a2"]]);
+    }
+
+    /// `SendMessage` resumes a finished agent under the same id, and Claude
+    /// Code rewrites its meta file without the mark.
+    #[test]
+    fn a_finished_agent_resumed_is_listed_again() {
+        let home = Dir::new();
+        let dir = home.conversation();
+        let meta = format!("{dir}/subagents/agent-a1.meta.json");
+        home.write(&format!("{dir}/subagents/agent-a1.jsonl"), &format!("{PROMPT}\n"));
+        home.write(&meta, r#"{"finished":true}"#);
+        let mut source = home.source();
+        assert_eq!(names(&home.scan(&mut source, &[42])), [Vec::<&str>::new()]);
+        home.write(&meta, "{}");
+        fs::File::options()
+            .write(true)
+            .open(home.path().join(&meta))
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(names(&home.scan(&mut source, &[42])), [["a1"]]);
     }
 
     /// Sub-agents die with their Claude Code process, so a transcript last

@@ -3550,10 +3550,11 @@ impl AlacritreeApp {
 
     /// `session`'s running sub-agents as rows.
     fn subagent_rows(&self, session: SessionId) -> impl Iterator<Item = SubagentRowData> + '_ {
-        self.subagents.of(session).iter().map(move |agent| SubagentRowData {
+        self.subagents.of(session).into_iter().map(move |(depth, agent)| SubagentRowData {
             session,
             name: agent.name.clone(),
             detail: agent.detail.clone(),
+            depth,
         })
     }
 
@@ -5824,12 +5825,14 @@ mod tests {
             id: "a1".into(),
             name: "Map the service install".into(),
             detail: Some("Explore".into()),
+            parent: None,
         };
         app.subagents.set_for_test(first, vec![agent]);
         let row = SubagentRowData {
             session: first,
             name: "Map the service install".into(),
             detail: Some("Explore".into()),
+            depth: 0,
         };
 
         let listed = app.listed_workspace_rows();
@@ -5859,6 +5862,33 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["session true", "sub-agent true", "session false"]);
+    }
+
+    /// A sub-agent another one started follows it, one level deeper. One whose
+    /// parent is not listed, such as the session's own conversation, stays
+    /// at the top level.
+    #[test]
+    fn nested_sub_agents_sit_under_their_parent() {
+        let mut app = test_app();
+        let first = app.sessions[0].id;
+        let agent = |id: &str, parent: Option<&str>| alacritree_subagents::Subagent {
+            id: id.into(),
+            name: id.into(),
+            detail: None,
+            parent: parent.map(Into::into),
+        };
+        app.subagents.set_for_test(first, vec![
+            agent("sub1", None),
+            agent("sub2", Some("main-thread")),
+            agent("sub1.1", Some("sub1")),
+            agent("sub1.1.1", Some("sub1.1")),
+            agent("sub1.2", Some("sub1")),
+        ]);
+
+        let listed = app.listed_workspace_rows();
+        let folded = app.folded_subagents(&listed);
+        let rows: Vec<_> = folded[&None].iter().map(|row| (row.name.as_str(), row.depth)).collect();
+        assert_eq!(rows, [("sub1", 0), ("sub1.1", 1), ("sub1.1.1", 2), ("sub1.2", 1), ("sub2", 0)]);
     }
 
     /// `app_preferring_a_scripted_core` with a project whose one checkout

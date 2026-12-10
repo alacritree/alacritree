@@ -491,14 +491,16 @@ impl Catalog {
                     false,
                 );
                 session_row(ui, &parent, false, false, false, &self.icons, &self.theme);
-                for (name, detail) in [
-                    ("Map driverctl service install", "Explore"),
-                    ("implement:labos", "aut-968-labos-run-id, Implement"),
+                for (name, detail, depth) in [
+                    ("Map driverctl service install", "Explore", 0),
+                    ("Read the unit file", "haiku-worker", 1),
+                    ("implement:labos", "aut-968-labos-run-id, Implement", 0),
                 ] {
                     let row = SubagentRowData {
                         session: parent.id,
                         name: name.into(),
                         detail: Some(detail.into()),
+                        depth,
                     };
                     subagent_row(ui, &row, LISTED_SUBAGENT_INDENT, &self.icons, &self.theme);
                 }
