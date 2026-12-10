@@ -104,9 +104,28 @@ impl SubagentWatch {
         self.running.is_empty()
     }
 
-    /// The sub-agents `session` has running, oldest first.
-    pub(crate) fn of(&self, session: SessionId) -> &[Subagent] {
-        self.running.get(&session).map_or(&[], Vec::as_slice)
+    /// The sub-agents `session` has running, each with how many listed
+    /// sub-agents it sits under. Each one follows its parent, and siblings
+    /// keep their oldest-first order.
+    pub(crate) fn of(&self, session: SessionId) -> Vec<(u8, &Subagent)> {
+        let agents = self.running.get(&session).map_or(&[][..], Vec::as_slice);
+        let parents: Vec<Option<&str>> = agents
+            .iter()
+            .map(|agent| {
+                agent.parent.as_deref().filter(|id| agents.iter().any(|other| other.id == *id))
+            })
+            .collect();
+        let children = |parent: Option<&str>| {
+            (0..agents.len()).rev().filter(|&i| parents[i] == parent).collect::<Vec<_>>()
+        };
+        let mut stack: Vec<(u8, usize)> = children(None).into_iter().map(|i| (0, i)).collect();
+        let mut ordered = Vec::with_capacity(agents.len());
+        while let Some((depth, i)) = stack.pop() {
+            ordered.push((depth, &agents[i]));
+            let deeper = depth.saturating_add(1);
+            stack.extend(children(Some(&agents[i].id)).into_iter().map(|child| (deeper, child)));
+        }
+        ordered
     }
 
     /// Take a finished scan's answer, then start the next scan once one is
@@ -205,7 +224,7 @@ mod tests {
     use super::*;
 
     fn agent(name: &str) -> Subagent {
-        Subagent { id: name.into(), name: name.into(), detail: None }
+        Subagent { id: name.into(), name: name.into(), detail: None, parent: None }
     }
 
     fn hosted(id: SessionId, cwd: &str) -> Hosted {

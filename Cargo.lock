@@ -153,6 +153,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "sysinfo",
  "tempfile",
  "toml",
 ]

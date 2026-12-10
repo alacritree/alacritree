@@ -98,7 +98,12 @@ impl Header {
             .flatten()
             .collect::<Vec<_>>()
             .join(", ");
-        Subagent { id: self.id.clone(), name, detail: (!detail.is_empty()).then_some(detail) }
+        Subagent {
+            id: self.id.clone(),
+            name,
+            detail: (!detail.is_empty()).then_some(detail),
+            parent: Some(self.parent.clone()),
+        }
     }
 }
 

@@ -988,6 +988,10 @@ pub(super) const LISTED_SUBAGENT_INDENT: i8 = 40;
 /// at the depth that session's own row would take.
 const FOLDED_SUBAGENT_INDENT: i8 = 28;
 
+/// How much deeper a sub-agent row sits than the sub-agent that started it,
+/// the step from a session row to its sub-agents.
+const NESTED_SUBAGENT_STEP: i8 = LISTED_SUBAGENT_INDENT - FOLDED_SUBAGENT_INDENT;
+
 fn paint_subagent(
     ui: &mut egui::Ui,
     paint: SidebarPaint<'_>,
@@ -2332,7 +2336,8 @@ pub(super) fn pane_row(
     action
 }
 
-/// A sub-agent's row, `indent` from the panel's edge. It stands for work its
+/// A sub-agent's row, `indent` from the panel's edge plus a step per level it
+/// is nested. It stands for work its
 /// session's agent handed off, not for a terminal, so it has no close button,
 /// no drag and no cursor stop, and a click brings its session on screen.
 /// Every listed sub-agent is running, so it always draws the working mark.
@@ -2347,7 +2352,9 @@ pub(super) fn subagent_row(
     let bg_idx = ui.painter().add(egui::Shape::Noop);
     let panel_x = ui.max_rect().x_range();
     let mut elided = false;
-    let frame = Frame::default().inner_margin(Margin { left: indent, right: 0, top: 2, bottom: 2 });
+    let nesting = i8::try_from(row.depth).unwrap_or(i8::MAX).saturating_mul(NESTED_SUBAGENT_STEP);
+    let left = indent.saturating_add(nesting);
+    let frame = Frame::default().inner_margin(Margin { left, right: 0, top: 2, bottom: 2 });
     let resp = frame
         .show(ui, |ui| {
             row_with_trailing(
@@ -2730,6 +2737,8 @@ pub(super) struct SubagentRowData {
     pub(super) name: String,
     /// What the harness says about it beyond its name, for hover text.
     pub(super) detail: Option<String>,
+    /// How many listed sub-agents it sits under.
+    pub(super) depth: u8,
 }
 
 /// A section of temporary worktrees, with whether one of them wants attention.

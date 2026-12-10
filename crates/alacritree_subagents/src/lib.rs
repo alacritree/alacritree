@@ -53,6 +53,10 @@ pub struct Subagent {
     /// What else the harness says about it, such as its type, its workflow or
     /// its nickname, for hover text.
     pub detail: Option<String>,
+    /// The id of the agent that started it. A parent that is not itself a
+    /// listed sub-agent, such as the session's own conversation, leaves it at
+    /// the top level.
+    pub parent: Option<String>,
 }
 
 /// One scan's answer: each host's running sub-agents, oldest first, in the
