@@ -15,16 +15,12 @@ class Alacritree < Formula
   depends_on "git"
   depends_on "git-delta"
 
-  # Releases also carry an x86_64-apple-darwin archive, but the update
-  # workflow only stamps one sha256, so the formula stays arm-only for now.
-  # The `on_macos` / `on_arm` guard makes the formula install fail loudly on
-  # unsupported arches instead of silently downloading nothing.
-  on_macos do
-    on_arm do
-      url "https://github.com/alacritree/alacritree/releases/download/v#{version}/alacritree-aarch64-apple-darwin.tar.gz"
-      sha256 "722e4b6e01e27e3ade9690e2497caedf50000da7f46d6ad939a0e6a54533a985"
-    end
-  end
+  url "https://github.com/alacritree/alacritree/releases/download/v#{version}/alacritree-aarch64-apple-darwin.tar.gz"
+  sha256 "722e4b6e01e27e3ade9690e2497caedf50000da7f46d6ad939a0e6a54533a985"
+
+  # Prebuilt Apple Silicon binary only.
+  depends_on :macos
+  depends_on arch: :arm64
 
   def install
     bin.install "alacritree"
