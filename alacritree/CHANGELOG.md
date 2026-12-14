@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.17.1](https://github.com/alacritree/alacritree/compare/v0.17.0...v0.17.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **subagents:** show live sub-agents as a tree ([#514](https://github.com/alacritree/alacritree/issues/514)) ([30c85f1](https://github.com/alacritree/alacritree/commit/30c85f1d71e489104ae0ed5119cc0730c3499103)), closes [#513](https://github.com/alacritree/alacritree/issues/513)
+* **wsl:** recover when the WSL helper never starts ([#518](https://github.com/alacritree/alacritree/issues/518)) ([fff97bf](https://github.com/alacritree/alacritree/commit/fff97bf6a36944c19dc4027218af171baf75f42a))
+
 ## [0.17.0](https://github.com/alacritree/alacritree/compare/v0.16.0...v0.17.0) (2026-12-05)
 
 
