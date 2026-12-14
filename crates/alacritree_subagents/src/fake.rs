@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use crate::jobs::Blocking;
 use crate::{Host, Scan, Subagent, SubagentSource};
 
 /// Lists the sub-agents it was given for every host whose foreground program
@@ -21,7 +22,7 @@ impl FakeSource {
 }
 
 impl SubagentSource for FakeSource {
-    fn scan(&mut self, hosts: &[Host]) -> Scan {
+    fn scan(&mut self, hosts: &[Host], _: &Blocking) -> Scan {
         let running = hosts
             .iter()
             .map(|host| {

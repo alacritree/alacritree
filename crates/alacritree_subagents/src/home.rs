@@ -3,14 +3,15 @@
 //!
 //! A harness reads one environment variable for its directory and falls
 //! back to a folder in the user's home. The native side reads this process's
-//! environment. A WSL distro's directory comes from the distro's resident
-//! helper once, and its files are read over the distro's `\\wsl.localhost`
-//! share, so a scan starts no `wsl.exe`. The sources read files at offsets,
-//! which a share serves and a helper request per read would make slow.
+//! environment. A WSL distro's directory is asked of the distro once, and its
+//! files are read over the distro's `\\wsl.localhost` share, so later scans
+//! start no `wsl.exe`. The sources read files at offsets, which a share serves
+//! and a helper request per read would make slow.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use alacritree_common::jobs::Blocking;
 use alacritree_common::{wsl, wsl_helper};
 
 use crate::Side;
@@ -42,14 +43,13 @@ impl Home {
         self
     }
 
-    /// `side`'s directory. The first ask for a distro blocks on the distro's
-    /// helper.
-    pub fn on(&mut self, side: &Side) -> Option<PathBuf> {
+    /// `side`'s directory. The first ask for a distro blocks on the distro.
+    pub fn on(&mut self, side: &Side, blocking: &Blocking) -> Option<PathBuf> {
         if let Some(dir) = self.dirs.get(side) {
             return dir.clone();
         }
         let Side::Wsl(distro) = side else { return None };
-        let linux = wsl_helper::dir_from_env(distro, self.var, self.folder)?;
+        let linux = wsl_helper::dir_from_env(distro, self.var, self.folder, blocking)?;
         let dir = wsl::linux_to_windows(&linux, distro);
         self.dirs.insert(side.clone(), Some(dir.clone()));
         Some(dir)

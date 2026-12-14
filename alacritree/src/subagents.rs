@@ -172,8 +172,8 @@ impl SubagentWatch {
             return;
         }
         let mut sources = self.sources.take().unwrap_or_else(|| self.homes.sources(harnesses));
-        self.job = Some(jobs::pool().spawn(jobs::Priority::Background, move |_| {
-            let running = scan(&mut sources, &hosts);
+        self.job = Some(jobs::pool().spawn(jobs::Priority::Background, move |blocking| {
+            let running = scan(&mut sources, &hosts, blocking);
             (sources, running)
         }));
     }
@@ -198,11 +198,11 @@ impl SubagentWatch {
 }
 
 /// Every source's answer, merged per session.
-fn scan(sources: &mut [Source], hosted: &[Hosted]) -> Running {
+fn scan(sources: &mut [Source], hosted: &[Hosted], blocking: &jobs::Blocking) -> Running {
     let hosts: Vec<Host> = hosted.iter().map(|(_, host)| host.clone()).collect();
     let mut running = Running::new();
     for source in sources {
-        let Scan { running: found, errors } = source.scan(&hosts);
+        let Scan { running: found, errors } = source.scan(&hosts, blocking);
         for e in errors {
             log::debug!("sub-agents: {e}");
         }
@@ -244,7 +244,8 @@ mod tests {
             Source::Fake(FakeSource::default().running_in("/a", vec![agent("review")])),
             Source::Fake(FakeSource::default().running_in("/b", vec![agent("plan")])),
         ];
-        let running = scan(&mut sources, &[hosted(1, "/a"), hosted(2, "/b"), hosted(3, "/c")]);
+        let sessions = [hosted(1, "/a"), hosted(2, "/b"), hosted(3, "/c")];
+        let running = jobs::on_this_thread(|blocking| scan(&mut sources, &sessions, blocking));
         let names = |id| running.get(&id).map(|a| a.iter().map(|a| a.name.clone()).collect());
         assert_eq!(names(1), Some(vec!["explore".to_owned(), "review".to_owned()]));
         assert_eq!(names(2), Some(vec!["plan".to_owned()]));
