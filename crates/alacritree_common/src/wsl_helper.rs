@@ -1466,13 +1466,21 @@ pub fn capability(distro: &str, program: &str) -> Option<String> {
 
 /// The directory `var` names in the helper's environment, or `$HOME/<folder>`
 /// when it is unset or empty, as a Linux path. This is how a harness such as
-/// Claude Code finds its state directory. `None` while the helper is not up,
-/// so the caller asks again later rather than start a `wsl.exe` of its own.
-pub fn dir_from_env(distro: &str, var: &str, folder: &str) -> Option<String> {
+/// Claude Code finds its state directory. A one-shot `wsl.exe` answers while
+/// the helper is not up. `None` when neither did, so the caller asks again
+/// later.
+pub fn dir_from_env(
+    distro: &str,
+    var: &str,
+    folder: &str,
+    blocking: &crate::jobs::Blocking,
+) -> Option<String> {
     const SCRIPT: &str = r#"d=$(printenv "$1"); printf %s "${d:-$HOME/$2}""#;
-    let (exit, out) = client(distro)?.run(SCRIPT, &[var, folder]).ok()?;
+    let out = crate::wsl::run_batch(distro, SCRIPT, &[var, folder], blocking)
+        .inspect_err(|e| log::debug!("wsl {distro}: could not look up {folder}: {e}"))
+        .ok()?;
     let dir = String::from_utf8_lossy(&out).into_owned();
-    (exit == 0 && dir.starts_with('/')).then_some(dir)
+    dir.starts_with('/').then_some(dir)
 }
 
 /// Identity of a shimmed WSL session for the foreground probe.
@@ -2790,6 +2798,22 @@ mod tests {
             assert!(Instant::now() < down_by, "a wedged helper was never marked down");
             let _ = client.run("printf x", &[]);
         }
+    }
+
+    /// Requires WSL; run manually:
+    /// `cargo test -p alacritree_common a_harness_directory -- --ignored`
+    #[test]
+    #[ignore]
+    fn a_harness_directory_is_found_without_the_resident_helper() {
+        let distro =
+            crate::wsl::distros().into_iter().find(|d| d.is_default).expect("a default distro");
+        set_enabled(false);
+        let dir = crate::jobs::on_this_thread(|blocking| {
+            dir_from_env(&distro.name, "ALACRITREE_TEST_UNSET", ".claude", blocking)
+        });
+        set_enabled(true);
+        let dir = dir.expect("a one-shot answers while the helper is off");
+        assert!(dir.starts_with('/') && dir.ends_with("/.claude"), "{dir}");
     }
 
     /// Live round trip against the default distro. Requires WSL; run

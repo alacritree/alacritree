@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 use alacritree_subagents::follow::Follow;
+use alacritree_subagents::jobs::Blocking;
 use alacritree_subagents::{Home, Host, Scan, Side, Subagent, SubagentError, SubagentSource};
 use serde::Deserialize;
 
@@ -147,12 +148,12 @@ impl ClaudeSubagents {
 type Found = (Option<SystemTime>, Subagent);
 
 impl SubagentSource for ClaudeSubagents {
-    fn scan(&mut self, hosts: &[Host]) -> Scan {
+    fn scan(&mut self, hosts: &[Host], blocking: &Blocking) -> Scan {
         let mut scan = Scan::empty(hosts.len());
         let mut reached = HashSet::new();
         for (host, running) in hosts.iter().zip(&mut scan.running) {
             let Some(pid) = host.foreground.pid else { continue };
-            let Some(dir) = self.home.on(&host.foreground.side) else { continue };
+            let Some(dir) = self.home.on(&host.foreground.side, blocking) else { continue };
             let Some(session) = self.registration_for(&dir, host, pid) else { continue };
             reached.insert((dir.clone(), session.session_id.clone()));
             match self.running(&dir, &session) {
@@ -579,7 +580,7 @@ fn text_or_none<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String
 
 #[cfg(test)]
 mod tests {
-    use alacritree_subagents::{ForegroundProgram, Side};
+    use alacritree_subagents::{ForegroundProgram, Side, jobs};
 
     use super::*;
 
@@ -795,7 +796,7 @@ mod tests {
         /// Scan one host per pid, each running that pid in the foreground.
         fn scan(&self, source: &mut ClaudeSubagents, pids: &[u32]) -> Vec<Vec<Subagent>> {
             let hosts: Vec<Host> = pids.iter().map(|&pid| host_on(Side::Native, pid)).collect();
-            let scan = source.scan(&hosts);
+            let scan = scan_hosts(source, &hosts);
             assert!(scan.errors.is_empty(), "{:?}", scan.errors);
             scan.running
         }
@@ -803,6 +804,10 @@ mod tests {
         fn source(&self) -> ClaudeSubagents {
             ClaudeSubagents::at(home().with(Side::Native, Some(self.path().to_path_buf())))
         }
+    }
+
+    fn scan_hosts(source: &mut ClaudeSubagents, hosts: &[Host]) -> Scan {
+        jobs::on_this_thread(|blocking| source.scan(hosts, blocking))
     }
 
     fn names(running: &[Vec<Subagent>]) -> Vec<Vec<&str>> {
@@ -880,7 +885,7 @@ mod tests {
         let wrapped = host_on(Side::Native, 7);
         let direct = host_on(Side::Native, 42);
         let codex = Host { agent: Some("codex"), ..host_on(Side::Native, 7) };
-        let scan = source.scan(&[wrapped, direct, codex]);
+        let scan = scan_hosts(&mut source, &[wrapped, direct, codex]);
         assert_eq!(names(&scan.running), [vec!["a1"], vec!["a1"], vec![]]);
     }
 
@@ -905,8 +910,8 @@ mod tests {
         let home = home()
             .with(Side::Native, Some(here.path().to_path_buf()))
             .with(ubuntu.clone(), Some(distro.path().to_path_buf()));
-        let scan =
-            ClaudeSubagents::at(home).scan(&[host_on(ubuntu, 42), host_on(Side::Native, 42)]);
+        let hosts = [host_on(ubuntu, 42), host_on(Side::Native, 42)];
+        let scan = scan_hosts(&mut ClaudeSubagents::at(home), &hosts);
         assert_eq!(names(&scan.running), [vec!["a1"], vec![]]);
     }
 

@@ -18,6 +18,7 @@ use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use alacritree_subagents::jobs::Blocking;
 use alacritree_subagents::tail::Endings;
 use alacritree_subagents::{Home, Host, Scan, Side, Subagent, SubagentError, SubagentSource};
 use serde::Deserialize;
@@ -116,7 +117,7 @@ struct Thread {
 }
 
 impl SubagentSource for CodexSubagents {
-    fn scan(&mut self, hosts: &[Host]) -> Scan {
+    fn scan(&mut self, hosts: &[Host], blocking: &Blocking) -> Scan {
         let mut scan = Scan::empty(hosts.len());
         let codex: Vec<(usize, &Side, &Path)> = hosts
             .iter()
@@ -134,7 +135,7 @@ impl SubagentSource for CodexSubagents {
         }
         let mut rollouts = Vec::new();
         for side in sides {
-            let Some(home) = self.home.on(side) else { continue };
+            let Some(home) = self.home.on(side, blocking) else { continue };
             match recent_rollouts(&home.join("sessions")) {
                 Ok(found) => rollouts.extend(found.into_iter().map(|path| (side.clone(), path))),
                 Err(e) => scan.errors.push(e),
@@ -370,7 +371,7 @@ fn turn_running(line: &[u8]) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use alacritree_subagents::ForegroundProgram;
+    use alacritree_subagents::{ForegroundProgram, jobs};
 
     use super::*;
 
@@ -433,6 +434,10 @@ mod tests {
         host(Side::Native, Some("codex"), cwd)
     }
 
+    fn scan(source: &mut CodexSubagents, hosts: &[Host]) -> Scan {
+        jobs::on_this_thread(|blocking| source.scan(hosts, blocking))
+    }
+
     fn names(scan: &Scan) -> Vec<Vec<&str>> {
         scan.running.iter().map(|agents| agents.iter().map(|a| a.name.as_str()).collect()).collect()
     }
@@ -469,7 +474,7 @@ mod tests {
             event("task_complete"),
         ]);
         let hosts = [codex_in("/work/app"), host(Side::Native, None, "/work/app")];
-        let scan = home.scanner().scan(&hosts);
+        let scan = scan(&mut home.scanner(), &hosts);
         assert_eq!(names(&scan), [vec!["sequencing"], vec![]]);
         assert_eq!(scan.running[0][0].detail.as_deref(), Some("Wegener"));
     }
@@ -493,7 +498,7 @@ mod tests {
             .with(Side::Native, Some(here.0.path().to_path_buf()))
             .with(ubuntu.clone(), Some(distro.0.path().to_path_buf()));
         let hosts = [codex_in("/work/app"), host(ubuntu, Some("codex"), "/work/app")];
-        let scan = CodexSubagents::at(home).scan(&hosts);
+        let scan = scan(&mut CodexSubagents::at(home), &hosts);
         assert_eq!(names(&scan), [vec!["native"], vec!["linux"]]);
     }
 
@@ -509,7 +514,7 @@ mod tests {
             child_meta("01a0f28c-0000", child, "/work/app", "Boole", "/root/sequencing/parse"),
             event("task_started"),
         ]);
-        let scan = home.scanner().scan(&[codex_in("/work/app")]);
+        let scan = scan(&mut home.scanner(), &[codex_in("/work/app")]);
         assert_eq!(names(&scan), [vec!["sequencing", "parse"]]);
     }
 
@@ -520,7 +525,7 @@ mod tests {
             child_meta("01a0f28a-0000", ROOT, "/work/app", "Wegener", "/root/sequencing"),
             event("task_started"),
         ]);
-        let scan = home.scanner().scan(&[codex_in("/work/app"), codex_in("/work/app")]);
+        let scan = scan(&mut home.scanner(), &[codex_in("/work/app"), codex_in("/work/app")]);
         assert_eq!(names(&scan), [Vec::<&str>::new(), vec![]]);
     }
 
@@ -531,7 +536,7 @@ mod tests {
         home.rollout("2026/09/28", "old", &[meta("old"), event("task_started")]);
         home.rollout("2026/09/29", "mid", &[meta("mid"), event("task_started")]);
         home.rollout("2026/10/01", "new", &[meta("new"), event("task_started")]);
-        let scan = home.scanner().scan(&[codex_in("/work/app")]);
+        let scan = scan(&mut home.scanner(), &[codex_in("/work/app")]);
         assert_eq!(names(&scan), [vec!["mid", "new"]]);
     }
 
@@ -542,13 +547,13 @@ mod tests {
         fs::write(&path, r#"{"type":"session_meta","payload":{"id":"#).unwrap();
         let mut scanner = home.scanner();
         let hosts = [codex_in("/work/app")];
-        assert_eq!(names(&scanner.scan(&hosts)), [Vec::<&str>::new()]);
+        assert_eq!(names(&scan(&mut scanner, &hosts)), [Vec::<&str>::new()]);
         let lines = [
             child_meta("01a0f28a-0000", ROOT, "/work/app", "Wegener", "/root/sequencing"),
             event("task_started"),
         ];
         fs::write(&path, lines.iter().map(|line| format!("{line}\n")).collect::<String>()).unwrap();
-        assert_eq!(names(&scanner.scan(&hosts)), [vec!["sequencing"]]);
+        assert_eq!(names(&scan(&mut scanner, &hosts)), [vec!["sequencing"]]);
     }
 
     #[test]

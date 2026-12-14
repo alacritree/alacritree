@@ -24,6 +24,7 @@ pub mod tail;
 use std::io;
 use std::path::PathBuf;
 
+pub use alacritree_common::jobs;
 pub use alacritree_session_backend::{ForegroundProgram, Side};
 
 #[cfg(any(test, feature = "test-support"))]
@@ -89,5 +90,9 @@ pub enum SubagentError {
 pub trait SubagentSource {
     /// The sub-agents running in each of `hosts`. Blocking: it reads the
     /// harness's files.
-    fn scan(&mut self, hosts: &[::alacritree_subagents::Host]) -> ::alacritree_subagents::Scan;
+    fn scan(
+        &mut self,
+        hosts: &[::alacritree_subagents::Host],
+        blocking: &::alacritree_common::jobs::Blocking,
+    ) -> ::alacritree_subagents::Scan;
 }
