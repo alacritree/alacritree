@@ -592,11 +592,17 @@ struct Timing {
     /// Six slices. VS Code's equivalent tolerates four and AMQP two, both
     /// against peers that are not sharing vCPUs with the judge.
     silence_limit: Duration,
+    /// How long a helper may take to say hello. It covers a cold distro boot
+    /// and the user's login profile, so it is generous.
+    hello_limit: Duration,
 }
 
 impl Timing {
-    const DEFAULT: Self =
-        Self { slice: Duration::from_secs(5), silence_limit: Duration::from_secs(30) };
+    const DEFAULT: Self = Self {
+        slice: Duration::from_secs(5),
+        silence_limit: Duration::from_secs(30),
+        hello_limit: Duration::from_secs(120),
+    };
 }
 
 /// A slice whose own sleep ran well past what it asked for was descheduled,
@@ -793,6 +799,11 @@ impl HelperClient {
 
     fn is_ready(&self) -> bool {
         !self.is_down() && self.capabilities.get().is_some()
+    }
+
+    /// Whether the helper has had its whole limit to say hello and has not.
+    fn hello_overdue(&self) -> bool {
+        self.capabilities.get().is_none() && self.started.elapsed() >= self.timing.hello_limit
     }
 
     fn stamp_bytes(&self) {
@@ -1033,8 +1044,9 @@ pub fn client(distro: &str) -> Option<Arc<HelperClient>> {
     let mut reg = lock(registry());
     match reg.get(distro) {
         Some(Slot::Live(c)) if c.is_ready() => return Some(c.clone()),
-        Some(Slot::Live(c)) if !c.is_down() => return None,
-        Some(Slot::Live(_)) => {
+        Some(Slot::Live(c)) if !c.is_down() && !c.hello_overdue() => return None,
+        Some(Slot::Live(c)) => {
+            c.mark_down("never said hello");
             reg.insert(distro.to_string(), Slot::Cooldown(Instant::now()));
             return None;
         },
@@ -1763,6 +1775,49 @@ mod tests {
             }
             (client, FakeHelper { to_client, from_client })
         }
+    }
+
+    /// A login profile that blocks keeps the helper from ever saying hello.
+    /// `client` gives up on it, so the cooldown can start another.
+    #[cfg(windows)]
+    #[test]
+    fn a_helper_that_never_says_hello_is_given_up_on() {
+        let (_to_client, rx) = mpsc::channel();
+        let (client_writes, _from_client) = mpsc::channel();
+        let pipe = FakePipe { rx, buf: Default::default() };
+        let timing = Timing { hello_limit: Duration::ZERO, ..Timing::DEFAULT };
+        let hung = HelperClient::over(
+            "never-hello",
+            Box::new(pipe),
+            Box::new(FakeSink(client_writes)),
+            timing,
+        );
+        lock(registry()).insert("never-hello".into(), Slot::Live(hung.clone()));
+
+        assert!(client("never-hello").is_none());
+
+        assert!(hung.is_down());
+        assert!(matches!(lock(registry()).get("never-hello"), Some(Slot::Cooldown(_))));
+    }
+
+    /// A cold distro boot takes a while, and the helper it is starting stays.
+    #[cfg(windows)]
+    #[test]
+    fn a_helper_still_inside_its_hello_limit_is_kept() {
+        let (_to_client, rx) = mpsc::channel();
+        let (client_writes, _from_client) = mpsc::channel();
+        let pipe = FakePipe { rx, buf: Default::default() };
+        let starting = HelperClient::over(
+            "slow-hello",
+            Box::new(pipe),
+            Box::new(FakeSink(client_writes)),
+            Timing::DEFAULT,
+        );
+        lock(registry()).insert("slow-hello".into(), Slot::Live(starting.clone()));
+
+        assert!(client("slow-hello").is_none());
+
+        assert!(!starting.is_down());
     }
 
     #[test]
@@ -2514,8 +2569,11 @@ mod tests {
     fn a_test_timing_scales_the_whole_decision_down() {
         // The loop under test has to run in milliseconds, so the limit the
         // predicate reads has to come from the struct rather than a constant.
-        let fast =
-            Timing { slice: Duration::from_millis(50), silence_limit: Duration::from_millis(300) };
+        let fast = Timing {
+            slice: Duration::from_millis(50),
+            silence_limit: Duration::from_millis(300),
+            ..Timing::DEFAULT
+        };
         assert!(wedged(
             &fast,
             Duration::from_millis(50),
@@ -2593,8 +2651,11 @@ mod tests {
     fn a_helper_that_stops_answering_is_torn_down_rather_than_waited_out() {
         // Scaled down by two orders of magnitude. The decision is the same one
         // production makes, taken in a third of a second.
-        let timing =
-            Timing { slice: Duration::from_millis(50), silence_limit: Duration::from_millis(300) };
+        let timing = Timing {
+            slice: Duration::from_millis(50),
+            silence_limit: Duration::from_millis(300),
+            ..Timing::DEFAULT
+        };
         let (client, helper) = FakeHelper::with_timing(timing);
 
         let started = Instant::now();
@@ -2627,8 +2688,11 @@ mod tests {
         // A silence limit far longer than the test's own runtime, so a false
         // teardown here would need the reader thread starved for five seconds
         // inside a test that finishes in a fraction of one.
-        let timing =
-            Timing { slice: Duration::from_millis(50), silence_limit: Duration::from_secs(5) };
+        let timing = Timing {
+            slice: Duration::from_millis(50),
+            silence_limit: Duration::from_secs(5),
+            ..Timing::DEFAULT
+        };
         let (client, helper) = FakeHelper::with_timing(timing);
 
         let answering = std::thread::spawn(move || {
@@ -2663,8 +2727,11 @@ mod tests {
         // Wide margin on purpose, since this runs alongside other `wsl_helper`
         // tests under nextest's parallel execution, and a scheduling delay
         // here must never read the same as a genuine clamp regression.
-        let timing =
-            Timing { slice: Duration::from_millis(50), silence_limit: Duration::from_secs(1) };
+        let timing = Timing {
+            slice: Duration::from_millis(50),
+            silence_limit: Duration::from_secs(1),
+            ..Timing::DEFAULT
+        };
         let (client, helper) = FakeHelper::with_timing(timing);
         // The client has been quiet longer than the limit before the request is
         // even sent; only silence observed after it counts.
