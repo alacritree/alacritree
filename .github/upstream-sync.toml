@@ -3,4 +3,4 @@
 # .github/workflows/upstream-sync.yml when it opens a sync PR.
 upstream = "https://github.com/alacritty/alacritty"
 branch   = "master"
-sha      = "e6b67c3ab1470bc42370d561e63c9e7f1ab549dc"
+sha      = "407c3980a89f5e938d0bc3facfa2222fe0af2a79"
